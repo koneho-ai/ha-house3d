@@ -704,7 +704,7 @@ export async function bootEditor(root) {
       copy.rect[0] = fix(item.rect[0] + item.rect[2]);
     } else if (kind === 'light' || kind === 'ac') {
       copy.id = uniqueId(item.id);
-      for (const key of ['tuya', 'link', 'sensor']) delete copy[key];
+      for (const key of ['tuya', 'link', 'links', 'globeCaps', 'sensor']) delete copy[key];
       if (kind === 'ac') {
         const along = item.wall === 'north' || item.wall === 'south' ? 0 : 1;
         copy.pos[along] = fix(copy.pos[along] + 1.1);
@@ -1678,7 +1678,9 @@ export async function bootEditor(root) {
           bind('White temperature', h('input', { type: 'checkbox' }), { ...cap('temp'), event: 'change' }),
           bind('Colour', h('input', { type: 'checkbox' }), { ...cap('color'), event: 'change' })),
         h('p.note', 'Leave all three off for a lamp on a plain smart plug: it is then a simple on/off switch.')),
-      links.deviceSection(item, 'light', linkHooks),
+      ...(item.type === 'floorTriple'
+        ? [0, 1, 2].map((i) => links.deviceSection(item, 'light', linkHooks, i))
+        : [links.deviceSection(item, 'light', linkHooks)]),
       remoteSection(item),
       followSection(item),
       confirmSection(item));
