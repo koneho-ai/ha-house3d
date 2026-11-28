@@ -218,6 +218,41 @@ const builders = {
     return g;
   },
 
+  // house3d: a bunk bed — two stacked single beds with a ladder at the foot end.
+  bunkbed({ width = 1.0, color = '#7f8fb5' }) {
+    const depth = 2.1;
+    const linen = mat('#f1efea', { rough: 1 });
+    const wood = mat(DARK_WOOD, { rough: 0.7 });
+    const g = group();
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) { // four posts, 1.7 m tall
+      g.add(at(box(0.07, 1.7, 0.07, wood, { r: 0.015 }), sx * (width / 2 - 0.035), 0, sz * (depth / 2 - 0.035)));
+    }
+    for (const sz of [-1, 1]) { // end rails, head and foot, low and high
+      g.add(at(box(width + 0.1, 0.09, 0.05, wood, { r: 0.015 }), 0, 0.18, sz * (depth / 2 - 0.025)));
+      g.add(at(box(width + 0.1, 0.09, 0.05, wood, { r: 0.015 }), 0, 1.5, sz * (depth / 2 - 0.025)));
+    }
+    const bunk = (y) => {
+      g.add(at(box(width + 0.1, 0.22, depth + 0.04, wood, { r: 0.03 }), 0, y, 0));
+      g.add(at(box(width, 0.18, depth - 0.06, linen, { r: 0.07 }), 0, y + 0.22, 0.02));
+      g.add(at(box(width + 0.05, 0.12, depth * 0.6, mat(color, { rough: 1 }), { r: 0.05 }), 0, y + 0.36, depth * 0.18));
+      const pillow = at(box(width - 0.24, 0.12, 0.4, linen, { r: 0.05 }), 0, y + 0.4, -depth / 2 + 0.36);
+      pillow.rotation.x = -0.18;
+      g.add(pillow);
+    };
+    bunk(0.22); // lower bunk
+    bunk(1.02); // upper bunk
+    for (const sx of [-1, 1]) { // safety rails along the upper bunk, open at the foot end
+      g.add(at(box(0.04, 0.26, depth * 0.68, wood, { r: 0.015 }), sx * (width / 2 + 0.01), 1.42, -depth * 0.14));
+    }
+    for (const sx of [-1, 1]) { // ladder at the foot end (+z)
+      g.add(at(box(0.04, 1.28, 0.04, wood, { r: 0.01 }), sx * 0.17, 0, depth / 2 + 0.04));
+    }
+    for (const y of [0.3, 0.6, 0.9, 1.18]) {
+      g.add(at(box(0.34, 0.035, 0.035, wood, { r: 0.01 }), 0, y, depth / 2 + 0.04));
+    }
+    return g;
+  },
+
   nightstand() {
     return group(
       at(box(0.46, 0.44, 0.4, mat(WOOD, { rough: 0.6 }), { r: 0.015 }), 0, 0.06, 0),
@@ -375,6 +410,7 @@ export function footprint(item) {
     case 'kitchen': return [w || 3, 0.62];
     case 'fridge': return [0.7, 0.68];
     case 'bed': return [(w || 1.6) + 0.1, 2.14];
+    case 'bunkbed': return [(w || 1.0) + 0.1, 2.14];
     case 'nightstand': return [0.46, 0.4];
     case 'dresser': return [w || 1.3, 0.45];
     case 'plant': return [0.45, 0.45];
