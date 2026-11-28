@@ -115,6 +115,29 @@ const fixtures = {
     };
   },
 
+  // house3d: a standing lamp with three globes up one rod, not one shade on top.
+  // The same total brightness as `floor`, split over three small point lights so
+  // the glow runs the length of the rod. Shadowless like `strip`: three shadow
+  // cube maps would eat the lamp shadow budget (world.js assignShadows).
+  floorTriple(cfg) {
+    const ys = [0.55, 1.0, 1.45];
+    const each = (cfg.intensity ?? 3.4) / ys.length;
+    const globes = ys.map((y) => {
+      const globe = new THREE.Mesh(new THREE.SphereGeometry(0.11, 28, 18), glowMaterial());
+      globe.position.set(0, y, 0);
+      return globe;
+    });
+    return {
+      parts: [
+        at(cyl(0.15, 0.16, 0.025, mat(DARK, { rough: 0.4, metal: 0.5 })), 0, 0, 0),
+        at(cyl(0.011, 0.011, 1.6, mat(DARK, { rough: 0.4, metal: 0.5 }), 8), 0, 0.02, 0),
+      ],
+      glow: globes,
+      lights: ys.map((y) => point(each, y, { shadow: false, distance: 4 })),
+      hit: [0.6, 2.0, 0.6, 1.0],
+    };
+  },
+
   table(cfg) {
     const y = cfg.y ?? 0.5;
     return {
