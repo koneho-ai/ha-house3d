@@ -83,7 +83,10 @@ have = {d["url_path"] for d in w.call({"type": "lovelace/dashboards/list"})["res
 for path, title, icon, sidebar, admin in [
     ("house3d-data", "House 3D (plan storage)", "mdi:database", False, True),
     ("house3d-scans", "House 3D (scan jobs)", "mdi:camera", False, True),
-    ("house-3d", "House 3D", "mdi:home-floor-3", True, False),
+    # Koneho fork: House 3D is admin-only (security review H7). Any HA user
+    # who can open it can switch every linked device, so it must not be
+    # visible to non-admin users. The upstream False is intentionally changed.
+    ("house-3d", "House 3D", "mdi:home-floor-3", True, True),
 ]:
     if path not in have:
         r = w.call({"type": "lovelace/dashboards/create", "url_path": path, "title": title, "icon": icon,
