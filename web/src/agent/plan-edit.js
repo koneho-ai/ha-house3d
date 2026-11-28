@@ -360,6 +360,7 @@ export const FURNITURE_GUIDE = {
   kitchen: 'run of kitchen base cabinets with counter, sink and hob; options width, upper (wall cabinets, default true)',
   fridge: 'tall fridge',
   bed: 'bed with headboard; options width (mattress), color (bedding)',
+  bunkbed: 'bunk bed, two stacked single beds with a ladder at the foot end; options width (mattress), color (bedding)',
   nightstand: 'nightstand',
   dresser: 'chest of drawers; option width',
   plant: 'potted plant; option height',

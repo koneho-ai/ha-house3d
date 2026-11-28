@@ -659,7 +659,7 @@ export async function bootEditor(root) {
     } else if (kind === 'light') {
       if (!room) return toast('Add a room first', true);
       const t = type || 'ceiling';
-      const names = { switch: 'Wall switch', outlet: 'Outlet', ceilingFan: 'Ceiling fan', bike: 'Bike', floorFan: 'Floor fan' };
+      const names = { switch: 'Wall switch', outlet: 'Outlet', ceilingFan: 'Ceiling fan', bike: 'Bike', floorFan: 'Floor fan', floorTriple: 'Triple floor lamp' };
       const base = t === 'switch' || t === 'outlet' ? t : t === 'ceiling' ? 'light' : 'device';
       // A plate starts on the room's north wall (it snaps to the nearest wall when moved).
       const pos = t === 'switch' || t === 'outlet' ? [center[0], room.rect[1]] : freeSpot(room, center);

@@ -3,7 +3,7 @@ import { loadStoredPlan } from './ha.js';
 // Loads and normalises a floor plan ("home.json"). Everything the 3D scene and the UI
 // know about the apartment comes from this one document, so swapping the file swaps the home.
 
-const LIGHT_TYPES = ['ceiling', 'pendant', 'spots', 'floor', 'table', 'strip',
+const LIGHT_TYPES = ['ceiling', 'pendant', 'spots', 'floor', 'floorTriple', 'table', 'strip',
   'switch', 'outlet', 'ceilingFan', 'fan', 'tv', 'soundbar', 'speaker', 'appliance', 'washer', 'dryer', 'fridge', 'presence', 'bike', 'floorFan'];
 // house3d: wall plates (a smart or plain wall switch, a smart plug / outlet) and "dumb" devices
 // (no smart chip of their own: a ceiling fan, a TV, a plain lamp...). A dumb device names the
@@ -12,7 +12,7 @@ const LIGHT_TYPES = ['ceiling', 'pendant', 'spots', 'floor', 'table', 'strip',
 export const PLATE_TYPES = ['switch', 'outlet'];
 // house3d: lamps whose colour Home Assistant cannot change show a fixed "led" colour in 3D:
 // a number = white of that warmth (Kelvin), a "#rrggbb" string = that colour. Default 3000 K.
-export const LED_TYPES = ['ceiling', 'pendant', 'spots', 'floor', 'table', 'strip', 'ceilingFan'];
+export const LED_TYPES = ['ceiling', 'pendant', 'spots', 'floor', 'floorTriple', 'table', 'strip', 'ceilingFan'];
 export const hasFixedColour = (l) => LED_TYPES.includes(l.type) && !(l.type === 'ceilingFan' && l.hasLight === false)
   && !(l.capabilities || []).some((c) => c === 'color' || c === 'temp');
 export const ledState = (l) => (typeof l.led === 'string' && /^#[0-9a-f]{6}$/i.test(l.led)
