@@ -413,7 +413,7 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     ui.sheet = target;
     if (target.kind === 'group') groupHooks?.show(groupsById.get(target.id), true);
     sheetView = target.kind === 'display' ? displaySheet() : target.kind === 'ac' ? acSheet(target.id) : target.kind === 'group' ? groupSheet(target.id)
-      : isMedia(store.lightCfg.get(target.id)) ? mediaSheet(target.id) : lightSheet(target.id);
+      : isMedia(store.lightCfg.get(target.id)) ? mediaSheet(target.id) : lightSheet(target.id, null, target.globe);
     // a media player's volume, track and source change without the store knowing: refresh while open
     clearInterval(sheetTimer);
     if (sheetView.live) sheetTimer = setInterval(() => sheetView?.update(), 1000);
@@ -1022,15 +1022,18 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     };
   }
 
-  function lightSheet(id, group = null) {
+  function lightSheet(id, group = null, globe = null) {
     const cfg = group ? { ...store.lightCfg.get(id), name: group.name, capabilities: group.caps } : store.lightCfg.get(id);
-    const s = group ? group.s : () => state.lights[id];
-    const set = group ? group.set : (patch) => store.setLight(id, patch);
-    const caps = cfg.capabilities;
+    // house3d: a sheet for one globe of a triple lamp reads and sets that globe only.
+    const multi = globe != null && !group;
+    const s = group ? group.s : multi ? () => state.lights[id].globes[globe] : () => state.lights[id];
+    const set = group ? group.set : multi ? (patch) => store.setLight(id, patch, globe) : (patch) => store.setLight(id, patch);
+    const caps = multi ? (cfg.globeCaps?.[globe] ?? cfg.capabilities) : cfg.capabilities;
+    const title = multi ? `${cfg.name} · Globe ${globe + 1}` : cfg.name;
     const sub = h('div.sheet-sub');
-    const powerBtn = h('button.round.power', { 'aria-label': 'Power', onclick: () => (group ? group.toggle() : toggleLight(id)) }, icon('power', 21, 2.2));
+    const powerBtn = h('button.round.power', { 'aria-label': 'Power', onclick: () => (group ? group.toggle() : multi ? store.toggleLight(id, globe) : toggleLight(id)) }, icon('power', 21, 2.2));
     const big = bigNumber('%');
-    const nodes = [sheetHead(cfg.name, sub, powerBtn), h('div.readout', big.el)];
+    const nodes = [sheetHead(title, sub, powerBtn), h('div.readout', big.el)];
     const sliders = {};
 
     if (caps.includes('brightness')) {
@@ -1056,13 +1059,13 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     // backlight following the TV picture): a switch for it at the top of the sheet.
     // house3d: with a swappable TV backlight (tvColour.target), the switch sits on the lamp that follows now.
     let followBtn = null;
-    const followId = group ? null : followSwitchFor(cfg);
+    const followId = group || multi ? null : followSwitchFor(cfg);
     if (followId) {
       followBtn = h('button.disp-toggle.follow', { onclick: () => { haptic('tick'); followBtn.classList.toggle('on'); serviceCall('input_boolean', 'toggle', {}, followId).catch((e) => toast(e.message || String(e))); } },
         h('span.disp-knob'), h('span', h('b', cfg.followLabel || 'Follow the TV picture'), h('small', 'its colour comes from the top of the TV screen')));
       nodes.push(followBtn);
     }
-    const timerBox = group ? null : timerSection(id);
+    const timerBox = group || multi ? null : timerSection(id); // house3d: timers switch the whole fixture
     if (timerBox) nodes.push(timerBox.el);
     let swatches = [];
     let pad = null;
@@ -1086,7 +1089,7 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
         if (followBtn) followBtn.classList.toggle('on', entityState(followId)?.state === 'on');
         timerBox?.update();
         if (group) sub.replaceChildren(...group.sub());
-        else sub.replaceChildren(roomName.get(cfg.room), ' · ', h('b', l.on ? 'On' : 'Off'));
+        else sub.replaceChildren(roomName.get(cfg.room), ' · ', h('b', l.on ? 'On' : 'Off'), multi ? ` · Globe ${globe + 1} of 3` : '');
         big.set(caps.includes('brightness') ? Math.round(l.brightness * 100) : l.on ? 100 : 0, !l.on);
         sliders.brightness?.set(Math.round(l.brightness * 100));
         sliders.temp?.set(l.temp);
@@ -1110,8 +1113,9 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     let color;
     if (hit.kind === 'light') {
       const cfg = store.lightCfg.get(hit.id);
-      const s = state.lights[hit.id];
-      name = cfg.name; status = lightStatus(cfg, s); on = s.on; color = css(lightColor(s, tmp));
+      const caps = hit.globe != null ? (cfg.globeCaps?.[hit.globe] ?? cfg.capabilities) : cfg.capabilities;
+      const s = hit.globe != null ? state.lights[hit.id]?.globes?.[hit.globe] || state.lights[hit.id] : state.lights[hit.id];
+      name = hit.globe != null ? `${cfg.name} · Globe ${hit.globe + 1}` : cfg.name; status = lightStatus({ ...cfg, capabilities: caps }, s); on = s.on; color = css(lightColor(s, tmp));
     } else {
       const cfg = store.acCfg.get(hit.id);
       const s = state.acs[hit.id];

@@ -7,6 +7,8 @@
 
 const LINK = 'homeassistant';
 
+import { linksOf } from './config.js';
+
 /** The Home Assistant frontend's `hass`, when this page is framed by it (or handed one). */
 export function getHass() {
   if (window.__HASS__) return window.__HASS__;
@@ -194,17 +196,22 @@ const devices = new Map(); // plan device id -> { kind, entity, sensor }
 export function bindPlan(config) {
   devices.clear();
   const ha = (l) => (l?.service === LINK && l.id ? l.id : null);
-  for (const l of config.lights) if (ha(l.link)) devices.set(l.id, { kind: 'light', entity: l.link.id });
+  for (const l of config.lights) {
+    // A floorTriple registers one device per globe, keyed "id:globe" (bottom 0, middle 1, top 2).
+    if (l.type === 'floorTriple') {
+      linksOf(l).forEach((link, i) => { if (ha(link)) devices.set(`${l.id}:${i}`, { kind: 'light', entity: link.id }); });
+    } else if (ha(l.link)) devices.set(l.id, { kind: 'light', entity: l.link.id });
+  }
   for (const a of config.acs) {
     if (ha(a.link) || ha(a.sensor)) devices.set(a.id, { kind: 'ac', entity: ha(a.link), sensor: ha(a.sensor) });
   }
 }
 
-export const isLinkedHere = (id) => devices.has(id);
+export const isLinkedHere = (id) => devices.has(id) || devices.has(`${id}:0`);
 
 /** Sends one store command to Home Assistant. Rejects when HA refuses, so the store rolls back. */
-export async function command({ id, patch, state }) {
-  const dev = devices.get(id);
+export async function command({ id, globe, patch, state }) {
+  const dev = devices.get(globe != null ? `${id}:${globe}` : id);
   const hass = getHass();
   if (!dev?.entity || !hass) return; // simulated device
   const calls = callsFor(dev.entity, patch, state, hass.states[dev.entity], hass.states);
@@ -217,7 +224,10 @@ export async function command({ id, patch, state }) {
 // house3d: devices to report again at the next poll although their state object is unchanged
 // (the store asks once a command has settled, see store.onSettled).
 const stale = new Set();
-export const resync = (id) => { stale.add(id); };
+export const resync = (id) => {
+  stale.add(id);
+  for (const k of devices.keys()) if (k.startsWith(`${id}:`)) stale.add(k); // a triple lamp's globes
+};
 
 /** Watches the linked entities and reports their changes as `applyRemote` updates. */
 export function watch(apply, { interval = 250 } = {}) {
@@ -240,7 +250,16 @@ export function watch(apply, { interval = 250 } = {}) {
       seen.set(id, { s, t });
       if (dev.kind === 'light') {
         const r = lightReading(s);
-        if (r) { update.lights[id] = r; any = true; }
+        if (r) {
+          // A triple lamp's globe reports under its fixture id, keyed by globe.
+          const m = id.match(/^(.*):(\d+)$/);
+          if (m) {
+            update.lights[m[1]] ??= {};
+            update.lights[m[1]].globes ??= {};
+            update.lights[m[1]].globes[m[2]] = r;
+          } else update.lights[id] = r;
+          any = true;
+        }
       } else {
         const r = s ? acReading(s) : null;
         const patch = r ? { ...r.ac } : {};
@@ -332,7 +351,9 @@ export function findGroups(config) {
   const hass = getHass();
   if (!hass) return [];
   const planOf = new Map(); // entity -> every plan item linked to it (a bike and its charger's plug share one)
-  for (const l of config.lights) if (l.link?.service === LINK && l.link.id) planOf.set(l.link.id, [...(planOf.get(l.link.id) || []), l.id]);
+  for (const l of config.lights) for (const link of linksOf(l)) {
+    if (link?.service === LINK && link.id) planOf.set(link.id, [...(planOf.get(link.id) || []), l.id]);
+  }
   const expand = (eid, seen = new Set()) => {
     if (seen.has(eid)) return [];
     seen.add(eid);

@@ -176,7 +176,7 @@ export function createWorld(canvas, config, store, { onHover, onPick, onHold = n
     for (const [id, { group }] of floors) group.visible = levelById.get(id).elevation <= level.elevation;
     for (const unit of [...lights.values(), ...acs.values()]) unit.group.visible = unit.cfg.level === level.id;
     hitTargets = [
-      ...[...lights.values()].filter((u) => u.group.visible).map((u) => u.hit),
+      ...[...lights.values()].filter((u) => u.group.visible).flatMap((u) => u.hits || [u.hit]),
       ...[...acs.values()].filter((u) => u.group.visible).map((u) => u.hit),
       ...floors.get(level.id).house.floors,
     ];
@@ -689,15 +689,15 @@ export function createWorld(canvas, config, store, { onHover, onPick, onHold = n
     const out = new Map();
     for (const hit of raycaster.intersectObjects(hitTargets, false)) {
       const t = hit.object.userData;
-      if (t.kind !== 'room') out.set(`${t.kind}|${t.id}`, { kind: t.kind, id: t.id, d: 0 });
+      if (t.kind !== 'room') out.set(`${t.kind}|${t.id}|${t.globe ?? ''}`, { kind: t.kind, id: t.id, globe: t.globe, d: 0 });
     }
     for (const u of [...lights.values(), ...acs.values()]) {
-      if (!u.group.visible) continue;
+      if (!u.group.visible || u.hits) continue; // a triple lamp's globes are already candidates above
       u.anchor(v).project(camera);
       if (v.z > 1) continue;
       const d = Math.hypot((v.x * 0.5 + 0.5) * width - px, (-v.y * 0.5 + 0.5) * height - py);
       const t = u.hit.userData;
-      const k = `${t.kind}|${t.id}`;
+      const k = `${t.kind}|${t.id}|`;
       if (d < NEAR_PX && (!out.has(k) || out.get(k).d > d)) out.set(k, { kind: t.kind, id: t.id, d });
     }
     return [...out.values()].sort((a, b) => a.d - b.d);
@@ -715,7 +715,7 @@ export function createWorld(canvas, config, store, { onHover, onPick, onHold = n
   }
 
   function setHover(t) {
-    const same = hovered?.kind === t?.kind && hovered?.id === t?.id;
+    const same = hovered?.kind === t?.kind && hovered?.id === t?.id && hovered?.globe === t?.globe;
     if (same) return;
     const prev = unitOf(hovered);
     if (prev) prev.hoverGoal = 0;

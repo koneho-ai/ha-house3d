@@ -7,7 +7,7 @@ import { isNative, call, canCommand } from '../bridge.js';
 
 // house3d: inside Home Assistant the only platform is the Home Assistant we are framed by.
 const inHA = () => canCommand();
-import { SERVICES, linkOf } from '../config.js';
+import { SERVICES, linkOf, linksOf } from '../config.js';
 
 const ORDER = ['smartlife', 'homeassistant', 'hue', 'homekit'];
 const LOOK = {
@@ -339,33 +339,51 @@ export function createConnections({ rerender, toast, usedBy, onOpen }) {
 
   const find = (value) => (state.devices || []).find((d) => `${d.service}|${d.id}` === value);
 
-  /** The "Real device" section of a lamp or an AC. `onLinked(device)` adapts the item. */
-  function deviceSection(item, kind, { snapshot, changed }) {
-    const link = linkOf(item);
+  /** The "Real device" section of a lamp or an AC. `onLinked(device)` adapts the item.
+   *  `slot` links one globe of a floorTriple lamp (0 bottom, 1 middle, 2 top) instead
+   *  of the whole fixture; Smart Life is fixture-level, so a globe takes HA/Hue/HomeKit only. */
+  function deviceSection(item, kind, { snapshot, changed }, slot = null) {
+    const multi = slot != null;
+    const link = multi ? item.links?.[slot] : linkOf(item);
     const current = link ? `${link.service}|${link.id}` : '';
     if (!anyConnected()) {
-      return section('Real device',
+      return section(multi ? `Real device — Globe ${slot + 1}` : 'Real device',
         h('p.note', 'Simulated. Connect Smart Life, Home Assistant, Philips Hue or Apple Home to control the real one.'),
         h('button.btn.wide', { onclick: () => onOpen(null) }, icon('link', 14), 'Open Connections'));
     }
     if (!state.devices && !state.loading) setTimeout(() => load({ quiet: true }), 0);
-    const select = picker(kind, current);
+    const select = picker(kind, current, (d) => !multi || d.service !== 'smartlife');
     select.addEventListener('change', () => {
       snapshot();
       const value = select.value;
-      delete item.link;
-      if (item.tuya) { delete item.tuya.deviceId; delete item.tuya.sceneSwitch; if (!Object.keys(item.tuya).length) delete item.tuya; }
-      const device = find(value);
-      if (value) {
-        const [service, id] = value.split('|');
-        if (service === 'smartlife') item.tuya = { ...(item.tuya || {}), deviceId: id };
-        else item.link = { service, id };
-        // Smart Life sensors only work beside a Smart Life AC.
-        if (service !== 'smartlife' && item.tuya) delete item.tuya;
+      if (multi) {
+        item.links ??= [];
+        if (!value) item.links[slot] = null;
+        else {
+          const [service, id] = value.split('|');
+          item.links[slot] = { service, id };
+        }
+        delete item.link; // the two forms must never disagree
+      } else {
+        delete item.link;
+        if (item.tuya) { delete item.tuya.deviceId; delete item.tuya.sceneSwitch; if (!Object.keys(item.tuya).length) delete item.tuya; }
+        const device = find(value);
+        if (value) {
+          const [service, id] = value.split('|');
+          if (service === 'smartlife') item.tuya = { ...(item.tuya || {}), deviceId: id };
+          else item.link = { service, id };
+          // Smart Life sensors only work beside a Smart Life AC.
+          if (service !== 'smartlife' && item.tuya) delete item.tuya;
+        }
       }
       let note = null;
+      const device = find(value);
       if (device && kind === 'light' && device.capabilities) {
-        item.capabilities = [...device.capabilities];
+        if (multi) {
+          item.globeCaps ??= [];
+          item.globeCaps[slot] = [...device.capabilities];
+          item.capabilities = [...new Set((item.globeCaps || []).flat())];
+        } else item.capabilities = [...device.capabilities];
         note = device.capabilities.length ? `Matched what it can do: ${device.capabilities.join(', ').replace('temp', 'white temperature').replace('color', 'colour')}` : 'Matched: an on/off switch';
       }
       if (device && kind === 'ac' && device.min != null) { item.min = Math.round(device.min); item.max = Math.round(device.max); }
@@ -376,7 +394,7 @@ export function createConnections({ rerender, toast, usedBy, onOpen }) {
       : current && state.devices ? 'This device was not found in its platform right now.'
         : state.loading ? 'Loading your devices…' : '';
     const offline = device && !device.online;
-    return section('Real device',
+    return section(multi ? `Real device — Globe ${slot + 1} (${['bottom', 'middle', 'top'][slot]})` : 'Real device',
       h('label.field', h('span', 'Device'), select),
       info ? h(`p.note${offline ? '.bad' : ''}`, offline ? `${info} · offline` : info) : null,
       item.tuya?.sceneSwitch ? h('p.note', 'On/off sends the linked Smart Life Tap-to-Run IR commands. Power state is estimated.') : null,
@@ -410,6 +428,7 @@ export function createConnections({ rerender, toast, usedBy, onOpen }) {
     for (const d of [...doc.lights, ...doc.acs]) {
       const l = linkOf(d);
       if (l) out.set(`${l.service}|${l.id}`, d.name || d.id);
+      for (const gl of linksOf(d)) if (gl) out.set(`${gl.service}|${gl.id}`, `${d.name || d.id} · globe`);
       if (d.sensor?.id) out.set(`${d.sensor.service}|${d.sensor.id}`, `${d.name || d.id} · room`);
       if (d.tuya?.sensorId) out.set(`smartlife|${d.tuya.sensorId}`, `${d.name || d.id} · room`);
     }

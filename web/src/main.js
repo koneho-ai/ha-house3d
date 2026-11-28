@@ -122,7 +122,7 @@ async function boot() {
         if (target.kind === 'ac') { panel.openSheet(target); return; }
         const cfg = store.lightCfg.get(target.id);
         if (cfg.dumb || (cfg.plate && !isLinked(cfg))) { handlePick(target); return; } // nothing to adjust: show its switch
-        panel.openSheet({ kind: 'light', id: target.id });
+        panel.openSheet({ kind: 'light', id: target.id, globe: target.globe });
     }
     function handlePick(target) {
         if (!target) return;
@@ -143,9 +143,12 @@ async function boot() {
             for (const l of config.lights) if (l.poweredBy === cfg.id) world.highlight(l.id, 2);
             return;
           }
-          panel.confirmPower(cfg, !store.state.lights[target.id].on, () => {
+          // house3d: tapping one globe of a triple lamp toggles that globe only.
+          const globe = target.globe ?? null;
+          const st = globe != null ? store.state.lights[target.id]?.globes?.[globe] : store.state.lights[target.id];
+          panel.confirmPower(cfg, !st?.on, () => {
             haptic('light');
-            store.toggleLight(target.id);
+            store.toggleLight(target.id, globe);
             // Switching a plate shows what it powers.
             for (const l of config.lights) if (l.poweredBy === target.id) world.highlight(l.id, 2);
           });

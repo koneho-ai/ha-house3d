@@ -88,7 +88,9 @@ export const LIGHT_KINDS = LIGHT_TYPES;
 // A lamp or an AC is real when it is linked to a device of a connected platform:
 // `link: { service, id }` (Home Assistant, Philips Hue, Apple Home) or, for Smart Life,
 // `tuya: { deviceId }`. An AC's `sensor: { service, id }` is a thermometer for its room.
-export const LINK_FIELDS = ['tuya', 'link', 'sensor'];
+// A floorTriple lamp links each globe separately: `links: [{ service, id }, ...]`
+// (bottom, middle, top), with `globeCaps` holding each globe's capabilities.
+export const LINK_FIELDS = ['tuya', 'link', 'links', 'globeCaps', 'sensor'];
 
 export function linkOf(d) {
   if (d?.link?.service && d.link.id) return { service: d.link.service, id: d.link.id };
@@ -96,7 +98,15 @@ export function linkOf(d) {
   return null;
 }
 
-export const isLinked = (d) => Boolean(linkOf(d));
+/** Every device a light is linked to: one, or one per globe for a floorTriple.
+ *  Positional for a floorTriple: index 0 bottom, 1 middle, 2 top, null when unlinked. */
+export function linksOf(d) {
+  if (Array.isArray(d?.links)) return d.links.map((l) => (l?.service && l.id ? { service: l.service, id: l.id } : null));
+  const single = linkOf(d);
+  return single ? [single] : [];
+}
+
+export const isLinked = (d) => linksOf(d).some(Boolean);
 
 /** The platforms House Control can link to, in the order the editor lists them. */
 export const SERVICES = {
@@ -221,8 +231,17 @@ export function normalize(raw) {
     unique(l.id, 'A light');
     need(roomIds.has(l.room), `Light "${l.id}" refers to unknown room "${l.room}"`);
     need(LIGHT_TYPES.includes(l.type), `Light "${l.id}" has unknown type "${l.type}" (use ${LIGHT_TYPES.join(', ')})`);
+    need(l.links == null || l.type === 'floorTriple', `Light "${l.id}": only a floorTriple lamp takes "links" (one per globe)`);
+    if (l.links != null) {
+      need(Array.isArray(l.links) && l.links.length <= 3, `Light "${l.id}": "links" is up to 3 globe links, bottom, middle, top`);
+      for (const g of l.links) if (g != null) need(g?.service && typeof g.id === 'string' && g.id, `Light "${l.id}": every globe link needs { service, id }`);
+    }
+    if (l.globeCaps != null) {
+      need(Array.isArray(l.globeCaps) && l.globeCaps.length <= 3 && l.globeCaps.every((g) => Array.isArray(g)),
+        `Light "${l.id}": "globeCaps" is up to 3 lists of capabilities`);
+    }
     need(isPoint(l.pos), `Light "${l.id}" needs "pos": [x, z]`);
-    return {
+    const out = {
       ...l,
       name: l.name || l.id,
       rot: l.rot || 0,
@@ -230,6 +249,9 @@ export function normalize(raw) {
       level: roomLevel.get(l.room),
       ...house3dKind(l),
     };
+    // A floorTriple keeps one normalised form: `links` (from `links` or a single `link`).
+    if (l.type === 'floorTriple') { out.links = linksOf(l); delete out.link; }
+    return out;
   });
   // Dumb devices must name a real plate or lamp as their power source.
   const lightIds = new Set(lights.map((l) => l.id));
@@ -241,7 +263,7 @@ export function normalize(raw) {
   // house3d: what a light entry really is (lamp, wall plate or dumb device), and where a plate sits.
   function house3dKind(l) {
     const plate = PLATE_TYPES.includes(l.type);
-    const linked = Boolean(l.link?.id || l.tuya?.deviceId);
+    const linked = Boolean(linksOf(l).some(Boolean) || l.tuya?.deviceId);
     const out = { plate, dumb: !plate && !linked && (Boolean(l.poweredBy) || DEVICE_TYPES.includes(l.type)),
       device: DEVICE_TYPES.includes(l.type), poweredBy: l.poweredBy || null };
     if (plate) {

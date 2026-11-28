@@ -1,11 +1,19 @@
 import { post, call, canCommand } from './bridge.js';
-import { hasFixedColour, ledState } from './config.js';
+import { hasFixedColour, ledState, linksOf } from './config.js';
 
 const STORAGE_KEY = 'house-control:state:v1';
 
 export const AC_MODES = ['cool', 'heat', 'dry', 'fan', 'auto'];
 export const AC_FANS = ['auto', 'low', 'medium', 'high', 'turbo'];
 export const AC_SWINGS = ['swing', 'l1', 'l2', 'l3', 'l4', 'l5', 'off'];
+
+// house3d: a floorTriple lamp has three globes, each with its own state and entity.
+// Its store entry keeps the per-globe states plus a fixture-level summary (on when
+// any globe is on) that tiles, scenes and "all lights" read.
+const isMulti = (cfg) => cfg?.type === 'floorTriple';
+const globeCaps = (cfg, i) => cfg?.globeCaps?.[i] || cfg?.capabilities || [];
+// One command slot per device — a globe of a triple lamp is a slot of its own.
+const slotKey = (id, globe) => (globe != null ? `${id}:${globe}` : id);
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
@@ -33,7 +41,11 @@ export function createStore(config) {
   const acCfg = new Map(config.acs.map((a) => [a.id, a]));
 
   const state = { lights: {}, acs: {}, scene: null };
-  for (const l of config.lights) state.lights[l.id] = defaultLight(l);
+  for (const l of config.lights) {
+    state.lights[l.id] = isMulti(l)
+      ? { ...defaultLight(l), globes: [defaultLight(l), defaultLight(l), defaultLight(l)] }
+      : defaultLight(l);
+  }
   for (const a of config.acs) state.acs[a.id] = defaultAC(a, config.outdoorTemp);
   // What each real AC can do, as reported by the native side. A simulated AC can do everything.
   const features = {};
@@ -50,7 +62,14 @@ export function createStore(config) {
     }
   } catch { /* storage unavailable: start from defaults */ }
 
-  for (const l of config.lights) if (hasFixedColour(l)) Object.assign(state.lights[l.id], ledState(l));
+  for (const l of config.lights) {
+    if (!hasFixedColour(l)) continue;
+    if (isMulti(l)) {
+      // Only the globes with no entity of their own take the fixed LED colour.
+      const links = linksOf(l);
+      state.lights[l.id].globes.forEach((g, i) => { if (!links[i]) Object.assign(g, ledState(l)); });
+    } else Object.assign(state.lights[l.id], ledState(l));
+  }
 
   let saveTimer = 0;
   function persist() {
@@ -102,21 +121,21 @@ export function createStore(config) {
     const ra = rgbOfHex(a), rb = rgbOfHex(b);
     return Boolean(ra && rb && ra.every((v, i) => Math.abs(v - rb[i]) <= 8));
   };
-  function hold(id, keys) {
-    const g = intent.get(id) || { want: {}, timer: 0 };
+  function hold(key, keys) {
+    const g = intent.get(key) || { want: {}, timer: 0 };
     Object.assign(g.want, keys);
     clearTimeout(g.timer); g.timer = 0; // held for as long as a command is in flight
-    intent.set(id, g);
+    intent.set(key, g);
   }
-  function release(kind, id) {
-    const g = intent.get(id);
+  function release(kind, key) {
+    const g = intent.get(key);
     if (!g) return;
     clearTimeout(g.timer);
-    g.timer = setTimeout(() => { if (intent.get(id) === g) intent.delete(id); store.onSettled?.(id); }, HOLD[kind]);
+    g.timer = setTimeout(() => { if (intent.get(key) === g) intent.delete(key); store.onSettled?.(key); }, HOLD[kind]);
   }
   /** A remote patch minus the keys a local change still owns. */
-  function screen(id, patch) {
-    const g = intent.get(id);
+  function screen(key, patch) {
+    const g = intent.get(key);
     if (!g) return patch;
     const out = {};
     for (const [k, v] of Object.entries(patch)) {
@@ -126,55 +145,59 @@ export function createStore(config) {
     return out;
   }
 
-  function transmit(kind, id, patch) {
+  function transmit(kind, key, patch, id, globe) {
     if (!canCommand()) return Promise.resolve();
-    const current = kind === 'light' ? state.lights[id] : state.acs[id];
-    const sent = call('command', { kind, id, patch, state: { ...current } });
+    const current = kind === 'light'
+      ? (globe != null ? state.lights[id]?.globes?.[globe] : state.lights[id])
+      : state.acs[id];
+    const sent = call('command', { kind, id, globe, patch, state: { ...current } });
     // Never let a lost reply block the device for good.
     return Promise.race([sent, new Promise((resolve) => setTimeout(resolve, 20000))]);
   }
 
-  function dispatch(kind, id, patch, before) {
-    const slot = outbox.get(id);
+  function dispatch(kind, key, patch, before, id, globe) {
+    const slot = outbox.get(key);
     if (slot) {
       slot.pending = { ...slot.pending, ...patch };
       slot.before = { ...before, ...slot.before }; // the oldest value is the one to return to
       return;
     }
     const entry = { pending: null, before: null };
-    outbox.set(id, entry);
-    run(kind, id, patch, before, entry);
+    outbox.set(key, entry);
+    run(kind, key, patch, before, entry, id, globe);
   }
 
-  function run(kind, id, patch, before, entry) {
+  function run(kind, key, patch, before, entry, id, globe) {
     const started = performance.now();
-    transmit(kind, id, patch)
-      .catch((error) => rollback(kind, id, patch, before, entry, error))
+    transmit(kind, key, patch, id, globe)
+      .catch((error) => rollback(kind, key, patch, before, entry, error, id, globe))
       .then(() => setTimeout(() => {
-        if (!entry.pending) { outbox.delete(id); release(kind, id); return; }
+        if (!entry.pending) { outbox.delete(key); release(kind, key); return; }
         const [next, prior] = [entry.pending, entry.before];
         entry.pending = entry.before = null;
-        run(kind, id, next, prior, entry);
+        run(kind, key, next, prior, entry, id, globe);
       }, Math.max(0, COOL_DOWN[kind] - (performance.now() - started))));
   }
 
-  function rollback(kind, id, patch, before, entry, error) {
-    const current = kind === 'light' ? state.lights[id] : state.acs[id];
+  function rollback(kind, key, patch, before, entry, error, id, globe) {
+    const current = kind === 'light'
+      ? (globe != null ? state.lights[id]?.globes?.[globe] : state.lights[id])
+      : state.acs[id];
     let any = false;
-    for (const key of error.detail?.failed || Object.keys(patch)) {
-      if (!(key in patch)) continue;
+    for (const k of error.detail?.failed || Object.keys(patch)) {
+      if (!(k in patch)) continue;
       // Changed again in the meantime: that follow-up now falls back to the last good value.
-      if (entry.pending && key in entry.pending) { entry.before[key] = before[key]; continue; }
-      if (current[key] !== patch[key]) continue; // a real device reported something newer
-      current[key] = before[key];
+      if (entry.pending && k in entry.pending) { entry.before[k] = before[k]; continue; }
+      if (current[k] !== patch[k]) continue; // a real device reported something newer
+      current[k] = before[k];
       any = true;
     }
-    if (any) emit({ type: kind, id, reverted: true });
+    if (any) { if (globe != null) syncFixtureState(id); emit({ type: kind, id, globe, reverted: true }); }
     store.onDeviceError?.(id, error.message);
   }
 
-  function sanitizeLight(id, patch) {
-    const caps = lightCfg.get(id).capabilities;
+  function sanitizeLight(id, patch, globe = null) {
+    const caps = globe != null ? globeCaps(lightCfg.get(id), globe) : lightCfg.get(id).capabilities;
     const out = {};
     if ('on' in patch) out.on = Boolean(patch.on);
     if ('brightness' in patch && caps.includes('brightness')) out.brightness = clamp(patch.brightness, 0.05, 1);
@@ -183,19 +206,42 @@ export function createStore(config) {
     return out;
   }
 
-  function writeLight(id, patch, { remote = false } = {}) {
+  /** The fixture-level summary of a triple lamp: on when any globe is on. */
+  function syncFixtureState(id) {
+    const cur = state.lights[id];
+    if (!cur?.globes) return;
+    const on = cur.globes.filter((g) => g.on);
+    cur.on = on.length > 0;
+    if (on.length) {
+      cur.brightness = Math.max(...on.map((g) => g.brightness));
+      cur.temp = on[0].temp;
+      cur.color = on[0].color;
+    }
+  }
+
+  function writeLight(id, patch, { remote = false, globe = null } = {}) {
     const cur = state.lights[id];
     if (!cur) return false;
-    const clean = sanitizeLight(id, patch);
+    const cfg = lightCfg.get(id);
+    // No globe given for a triple lamp: the patch goes to every globe.
+    if (globe == null && isMulti(cfg)) {
+      let any = false;
+      for (let i = 0; i < 3; i++) any = writeLight(id, patch, { remote, globe: i }) || any;
+      return any;
+    }
+    const target = globe != null ? cur.globes?.[globe] : cur;
+    if (!target) return false;
+    const clean = sanitizeLight(id, patch, globe);
     // Only what actually changed is worth sending to the device.
-    const diff = Object.fromEntries(Object.entries(clean).filter(([k, v]) => cur[k] !== v));
+    const diff = Object.fromEntries(Object.entries(clean).filter(([k, v]) => target[k] !== v));
     // Learned IR power is an estimate. Explicit room/scene commands must reach
     // the blaster even if a handheld remote changed the actual lamp meanwhile.
-    if (!remote && lightCfg.get(id).tuya?.sceneSwitch && 'on' in clean) diff.on = clean.on;
+    if (!remote && cfg.tuya?.sceneSwitch && 'on' in clean) diff.on = clean.on;
     if (!Object.keys(diff).length) return false;
-    const before = Object.fromEntries(Object.keys(diff).map((k) => [k, cur[k]]));
-    Object.assign(cur, clean);
-    if (!remote) { hold(id, diff); dispatch('light', id, diff, before); }
+    const before = Object.fromEntries(Object.keys(diff).map((k) => [k, target[k]]));
+    Object.assign(target, clean);
+    if (globe != null) syncFixtureState(id);
+    if (!remote) { const key = slotKey(id, globe); hold(key, diff); dispatch('light', key, diff, before, id, globe); }
     return true;
   }
 
@@ -212,7 +258,7 @@ export function createStore(config) {
     const before = Object.fromEntries(Object.keys(diff).map((k) => [k, cur[k]]));
     Object.assign(cur, clean);
     const { roomTemp, idle, ...sendable } = diff;
-    if (!remote && Object.keys(sendable).length) { hold(id, sendable); dispatch('ac', id, sendable, before); }
+    if (!remote && Object.keys(sendable).length) { hold(id, sendable); dispatch('ac', id, sendable, before, id, null); }
     return true;
   }
 
@@ -256,16 +302,20 @@ export function createStore(config) {
 
     on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
 
-    setLight(id, patch) {
+    setLight(id, patch, globe = null) {
       const cfg = lightCfg.get(id);
       // A dumb device has no switch of its own: its power source is switched instead.
       if (cfg?.dumb) {
         if (cfg.poweredBy && 'on' in patch) store.setLight(cfg.poweredBy, { on: patch.on });
         return;
       }
-      if (writeLight(id, patch)) { state.scene = null; emit({ type: 'light', id }); }
+      if (writeLight(id, patch, { globe })) { state.scene = null; emit({ type: 'light', id, globe }); }
     },
-    toggleLight(id) { store.setLight(id, { on: !state.lights[id].on }); },
+    toggleLight(id, globe = null) {
+      const s = globe != null ? state.lights[id]?.globes?.[globe] : state.lights[id];
+      if (!s) return;
+      store.setLight(id, { on: !s.on }, globe);
+    },
 
     setAllLights(on) {
       let any = false;
@@ -317,7 +367,13 @@ export function createStore(config) {
     // the view where the change was made has already sent it.
     adopt(other) {
       let any = false;
-      for (const [id, s] of Object.entries(other.lights || {})) any = writeLight(id, s, { remote: true }) || any;
+      for (const [id, s] of Object.entries(other.lights || {})) {
+        if (s?.globes) {
+          for (let i = 0; i < s.globes.length; i++) {
+            if (s.globes[i]) any = writeLight(id, s.globes[i], { remote: true, globe: i }) || any;
+          }
+        } else any = writeLight(id, s, { remote: true }) || any;
+      }
       for (const [id, s] of Object.entries(other.acs || {})) any = writeAC(id, s, { remote: true }) || any;
       const scene = other.scene ?? null;
       if (scene !== state.scene) { state.scene = scene; any = true; }
@@ -327,7 +383,13 @@ export function createStore(config) {
     // State reported by real devices (native provider). Never echoed back as a command.
     applyRemote(update) {
       let any = false;
-      for (const [id, patch] of Object.entries(update.lights || {})) any = writeLight(id, screen(id, patch), { remote: true }) || any;
+      for (const [id, patch] of Object.entries(update.lights || {})) {
+        if (patch?.globes) {
+          for (const [gi, gp] of Object.entries(patch.globes)) {
+            any = writeLight(id, screen(slotKey(id, +gi), gp), { remote: true, globe: +gi }) || any;
+          }
+        } else any = writeLight(id, screen(id, patch), { remote: true }) || any;
+      }
       for (const [id, patch] of Object.entries(update.acs || {})) any = writeAC(id, screen(id, patch), { remote: true }) || any;
       for (const [id, f] of Object.entries(update.features || {})) {
         if (!state.acs[id] || JSON.stringify(features[id]) === JSON.stringify(f)) continue;

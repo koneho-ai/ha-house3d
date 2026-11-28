@@ -119,21 +119,24 @@ const fixtures = {
   // The same total brightness as `floor`, split over three small point lights so
   // the glow runs the length of the rod. Shadowless like `strip`: three shadow
   // cube maps would eat the lamp shadow budget (world.js assignShadows).
+  // `groups` is one entry per globe (bottom, middle, top): each globe has its own
+  // glow mesh and point light, so a linked entity can drive it on its own.
   floorTriple(cfg) {
     const ys = [0.55, 1.0, 1.45];
     const each = (cfg.intensity ?? 3.4) / ys.length;
-    const globes = ys.map((y) => {
+    const groups = ys.map((y) => {
       const globe = new THREE.Mesh(new THREE.SphereGeometry(0.11, 28, 18), glowMaterial());
       globe.position.set(0, y, 0);
-      return globe;
+      return { y, glow: [globe], lights: [point(each, y, { shadow: false, distance: 4 })] };
     });
     return {
       parts: [
         at(cyl(0.15, 0.16, 0.025, mat(DARK, { rough: 0.4, metal: 0.5 })), 0, 0, 0),
         at(cyl(0.011, 0.011, 1.6, mat(DARK, { rough: 0.4, metal: 0.5 }), 8), 0, 0.02, 0),
       ],
-      glow: globes,
-      lights: ys.map((y) => point(each, y, { shadow: false, distance: 4 })),
+      glow: groups.flatMap((g) => g.glow),
+      lights: groups.flatMap((g) => g.lights),
+      groups,
       hit: [0.6, 2.0, 0.6, 1.0],
     };
   },
@@ -568,6 +571,24 @@ export class LightUnit {
     this.hit.userData = { kind: 'light', id: cfg.id };
     this.group.add(this.hit);
 
+    // house3d: a floorTriple lamp's globes each have their own glow and point light,
+    // so each shows its own entity's state — and is tapped on its own.
+    this.groups = f.groups ? f.groups.map((g) => ({
+      y: g.y, glow: g.glow.map((m) => m.material), lights: g.lights,
+      level: 0, goal: 0, color: new THREE.Color('#ffbd7a'), goalColor: new THREE.Color('#ffbd7a'), delay: 0,
+    })) : null;
+    this.hits = null;
+    if (this.groups) {
+      this.hits = this.groups.map((g, i) => {
+        const hit = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.42, 0.5), new THREE.MeshBasicMaterial());
+        hit.position.y = g.y;
+        hit.visible = false;
+        hit.userData = { kind: 'light', id: cfg.id, globe: i };
+        this.group.add(hit);
+        return hit;
+      });
+    }
+
     this.level = 0;        // eased 0..1 output
     this.goal = 0;
     this.color = new THREE.Color('#ffbd7a');
@@ -585,6 +606,24 @@ export class LightUnit {
   }
 
   apply(state, { instant = false, delay = 0 } = {}) {
+    if (this.groups) {
+      const globes = state?.globes;
+      this.groups.forEach((g, i) => {
+        const s = globes?.[i] || state || {};
+        const dimmable = (this.cfg.globeCaps?.[i] ?? this.cfg.capabilities).includes('brightness');
+        g.goal = s.on ? (dimmable ? s.brightness : 1) : 0;
+        lightColor(s, g.goalColor);
+        g.delay = delay;
+        if (instant) {
+          g.level = g.goal;
+          g.color.copy(g.goalColor);
+        } else if (g.level < 0.01) {
+          g.color.copy(g.goalColor); // nothing visible yet: no need to fade the hue
+        }
+      });
+      if (instant) this.write();
+      return;
+    }
     const dimmable = this.cfg.capabilities.includes('brightness');
     this.goal = state.on ? (dimmable ? state.brightness : 1) : 0;
     lightColor(state, this.goalColor);
@@ -646,6 +685,35 @@ export class LightUnit {
   }
 
   step(dt) {
+    if (this.groups) {
+      let moving = false;
+      const dh = this.hoverGoal - this.hover;
+      this.hover += dh * (1 - Math.exp(-dt * 14));
+      this.pulse *= Math.exp(-dt * 7);
+      for (const g of this.groups) {
+        if (g.delay > 0) { g.delay -= dt; moving = true; continue; }
+        const k = 1 - Math.exp(-dt * (g.goal > g.level ? 7 : 5));
+        const dl = g.goal - g.level;
+        const dc = Math.abs(g.color.r - g.goalColor.r) + Math.abs(g.color.g - g.goalColor.g)
+          + Math.abs(g.color.b - g.goalColor.b);
+        if (Math.abs(dl) > 0.002 || dc > 0.004) {
+          g.level += dl * k;
+          g.color.lerp(g.goalColor, 1 - Math.exp(-dt * 6));
+          moving = true;
+        } else if (g.level !== g.goal) {
+          g.level = g.goal;
+          g.color.copy(g.goalColor);
+          moving = true;
+        }
+      }
+      if (moving || Math.abs(dh) > 0.004 || this.pulse > 0.004) { this.write(); return true; }
+      if (this.hover !== this.hoverGoal || this.pulse !== 0) {
+        this.hover = this.hoverGoal; this.pulse = 0;
+        this.write();
+        return true;
+      }
+      return false;
+    }
     if (this.delay > 0) { this.delay -= dt; return true; }
     const k = 1 - Math.exp(-dt * (this.goal > this.level ? 7 : 5));
     const dl = this.goal - this.level;
@@ -671,6 +739,26 @@ export class LightUnit {
   }
 
   write() {
+    if (this.groups) {
+      for (const g of this.groups) {
+        const out = this.lightOn ? Math.pow(g.level, 1.5) : 0;
+        for (const l of g.lights) {
+          l.intensity = l.userData.max * out;
+          l.color.copy(g.color);
+        }
+        // Lamp bodies stay faintly readable when off and hot enough to bloom when on.
+        const e = g.level > 0.001 && this.lightOn ? (0.8 + 1.7 * Math.pow(g.level, 0.7)) * this.glowScale : 0;
+        for (const m of g.glow) {
+          m.emissive.copy(g.color);
+          m.emissiveIntensity = e + this.hover * 0.5;
+          if (g.level < 0.001) m.emissive.copy(tmp.set('#5b6b93'));
+          m.color.copy(tmp.set('#8d8f96')).lerp(g.color, this.lightOn ? Math.min(1, g.level * 2) : 0);
+        }
+      }
+      const s = 1 + this.hover * 0.14 + Math.sin(this.pulse * Math.PI) * 0.22;
+      this.model.scale.setScalar(s);
+      return;
+    }
     const out = this.lightOn ? Math.pow(this.level, 1.5) : 0;
     for (const l of this.lights) {
       l.intensity = l.userData.max * out;
